@@ -66,6 +66,54 @@ for k, v in cfg.get("roots", {}).items():
 PY
 }
 
+cmd_command() {
+  ensure_config
+  if ! command -v tailscale >/dev/null 2>&1; then
+    echo "Error: tailscale tidak ditemukan." >&2
+    exit 1
+  fi
+
+  FUNNEL_JSON="$(tailscale funnel status --json 2>/dev/null || echo '{}')"
+  FUNNEL_URL="$(python3 - "$FUNNEL_JSON" <<'PY'
+import json, sys
+
+data = json.loads(sys.argv[1] or "{}")
+allow = data.get("AllowFunnel") or {}
+active = [k for k, v in allow.items() if v]
+if not active:
+    sys.exit(1)
+
+host_port = active[0]
+if host_port.endswith(":443"):
+    host_port = host_port[:-4]
+print(f"https://{host_port}")
+PY
+)" || {
+    echo "Error: Tailscale Funnel belum menyala." >&2
+    echo "Jalankan terlebih dahulu: $0 start --tailscale funnel" >&2
+    exit 1
+  }
+
+  python3 - "$CONFIG_FILE" "$FUNNEL_URL" <<'PY'
+import json, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+
+url = sys.argv[2]
+device = cfg.get("device_name", "linux")
+token = cfg.get("token", "")
+roots = ", ".join(cfg.get("roots", {}).keys()) or "workspace"
+
+print(f"""Connect to my MuseLink device "{device}":
+- Endpoint: {url}
+- Token: {token}
+- Authorized roots: {roots}
+- Health check: GET {url}/agent/v1/health
+- Roots: GET {url}/agent/v1/roots (Authorization: Bearer {token})""")
+PY
+}
+
 cmd_start() {
   ensure_config
   TS_MODE=""
@@ -532,11 +580,12 @@ PY
 }
 
 case "${1:-}" in
-  init)  shift; cmd_init "$@" ;;
-  info)  shift; cmd_info "$@" ;;
-  start) shift; cmd_start "$@" ;;
+  init)    shift; cmd_init "$@" ;;
+  info)    shift; cmd_info "$@" ;;
+  command) shift; cmd_command "$@" ;;
+  start)   shift; cmd_start "$@" ;;
   *)
-    echo "Usage: $0 {init|info|start [--port PORT] [--root DIR] [--tailscale serve|funnel]}"
+    echo "Usage: $0 {init|info|command|start [--port PORT] [--root DIR] [--tailscale serve|funnel]}"
     exit 1
     ;;
 esac
