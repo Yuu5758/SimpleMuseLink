@@ -68,13 +68,30 @@ PY
 
 cmd_command() {
   ensure_config
-  if ! command -v tailscale >/dev/null 2>&1; then
-    echo "Error: tailscale tidak ditemukan." >&2
-    exit 1
-  fi
+  PUBLIC_URL="$(python3 - "$CONFIG_FILE" <<'PY'
+import json, sys, urllib.request
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+url = (cfg.get("public_url") or "").rstrip("/")
+if not url:
+    sys.exit(1)
+try:
+    req = urllib.request.Request(f"{url}/agent/v1/health", headers={"User-Agent": "MuseLink-SH/0.2"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        if r.status == 200:
+            print(url)
+            sys.exit(0)
+except Exception:
+    pass
+sys.exit(2)
+PY
+)" || STATUS=$?
 
-  FUNNEL_JSON="$(tailscale funnel status --json 2>/dev/null || echo '{}')"
-  FUNNEL_URL="$(python3 - "$FUNNEL_JSON" <<'PY'
+  if [ "${STATUS:-0}" -eq 0 ] && [ -n "$PUBLIC_URL" ]; then
+    ENDPOINT_URL="$PUBLIC_URL"
+  elif command -v tailscale >/dev/null 2>&1; then
+    FUNNEL_JSON="$(tailscale funnel status --json 2>/dev/null || echo '{}')"
+    ENDPOINT_URL="$(python3 - "$FUNNEL_JSON" <<'PY'
 import json, sys
 
 data = json.loads(sys.argv[1] or "{}")
@@ -89,12 +106,16 @@ if host_port.endswith(":443"):
 print(f"https://{host_port}")
 PY
 )" || {
-    echo "Error: Tailscale Funnel belum menyala." >&2
-    echo "Jalankan terlebih dahulu: $0 start --tailscale funnel" >&2
+      echo "Error: Endpoint publik (Cloudflare public_url / Tailscale Funnel) belum aktif atau tidak terjangkau." >&2
+      echo "Pastikan service muselink-sh berjalan atau jalankan: $0 start --tailscale funnel" >&2
+      exit 1
+    }
+  else
+    echo "Error: Endpoint publik belum aktif atau tidak terjangkau." >&2
     exit 1
-  }
+  fi
 
-  python3 - "$CONFIG_FILE" "$FUNNEL_URL" <<'PY'
+  python3 - "$CONFIG_FILE" "$ENDPOINT_URL" <<'PY'
 import json, sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as f:
